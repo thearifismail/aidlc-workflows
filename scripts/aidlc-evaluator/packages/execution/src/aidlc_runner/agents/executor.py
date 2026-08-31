@@ -5,10 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-import boto3
-from botocore.config import Config as BotoConfig
 from strands import Agent
-from strands.models.bedrock import BedrockModel
+from strands.models.openai import OpenAIModel
 
 from aidlc_runner.config import ExecutionConfig, ModelConfig
 from aidlc_runner.tools.file_ops import make_file_tools
@@ -173,19 +171,19 @@ def create_executor(
     run_folder: Path,
     rules_dir: Path,
     model_config: ModelConfig,
-    aws_profile: str | None = None,
-    aws_region: str | None = None,
+    base_url: str = "http://localhost:8080/v1",
+    api_key: str = "dummy-key",
     callback_handler: Callable[..., Any] | None = None,
     execution_config: ExecutionConfig | None = None,
 ) -> Agent:
-    """Create the AIDLC Executor agent.
+    """Create the AIDLC Executor agent configured for local OpenAI-compatible endpoints.
 
     Args:
         run_folder: Path to the run folder for this execution.
         rules_dir: Path to the AIDLC rules directory.
         model_config: Model configuration for this agent.
-        aws_profile: AWS profile name for Bedrock.
-        aws_region: AWS region for Bedrock.
+        base_url: Base URL for local OpenAI-compatible server (e.g. mlx_lm.server).
+        api_key: API key string (dummy value for local servers).
         callback_handler: Optional callback handler for progress reporting.
         execution_config: Optional execution config controlling run_command availability.
 
@@ -206,21 +204,12 @@ def create_executor(
     else:
         system_prompt = _EXECUTOR_PROMPT_NO_EXEC
 
-    session_kwargs: dict = {}
-    if aws_profile:
-        session_kwargs["profile_name"] = aws_profile
-    if aws_region:
-        session_kwargs["region_name"] = aws_region
-    boto_session = boto3.Session(**session_kwargs)
-    boto_client_config = BotoConfig(
-        read_timeout=900,
-        connect_timeout=30,
-        retries={"max_attempts": 10, "mode": "adaptive"},
-    )
-    model = BedrockModel(
-        model_id=model_config.model_id,
-        boto_session=boto_session,
-        boto_client_config=boto_client_config,
+    model = OpenAIModel(
+        model_id=model_config.model_id or "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit",
+        client_args={
+            "base_url": base_url,
+            "api_key": api_key,
+        },
     )
 
     return Agent(

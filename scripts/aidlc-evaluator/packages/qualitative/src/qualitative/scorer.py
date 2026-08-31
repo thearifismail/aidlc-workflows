@@ -2,7 +2,7 @@
 
 Provides a Scorer protocol and two implementations:
 - HeuristicScorer: fast, deterministic, no external dependencies
-- LlmScorer: uses Bedrock for deeper semantic understanding (requires boto3)
+- LlmScorer: uses local OpenAI-compatible endpoint via httpx for semantic understanding
 """
 
 from __future__ import annotations
@@ -12,6 +12,8 @@ import logging
 import re
 from collections import Counter
 from typing import Protocol
+
+import httpx
 
 from qualitative.document import DocumentPair
 from qualitative.models import DocumentScore
@@ -113,7 +115,7 @@ class HeuristicScorer:
 
 
 # ---------------------------------------------------------------------------
-# LLM scorer — requires boto3 and Bedrock access
+# LLM scorer — uses local OpenAI-compatible endpoint via httpx
 # ---------------------------------------------------------------------------
 
 _LLM_PROMPT_TEMPLATE = """\
@@ -154,39 +156,22 @@ logger = logging.getLogger(__name__)
 
 
 class LlmScorer:
-    """Scorer that uses an LLM via Amazon Bedrock for semantic evaluation.
+    """Scorer that uses a local OpenAI-compatible LLM endpoint for semantic evaluation.
 
-    Requires boto3 and valid AWS credentials configured for Bedrock access.
-
-    If a single document fails (malformed LLM response, transient Bedrock
-    error), the scorer falls back to ``HeuristicScorer`` for that document
-    and continues with the remaining pairs rather than aborting the entire
-    qualitative evaluation.
+    If a single document fails (malformed LLM response, network error), the scorer
+    falls back to ``HeuristicScorer`` for that document and continues with remaining pairs.
     """
 
     def __init__(
         self,
-        model_id: str = "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
-        region: str | None = None,
-        profile: str | None = None,
+        model_id: str = "mlx-community/Qwen2.5-Coder-32B-Instruct-4bit",
+        base_url: str = "http://localhost:8080/v1",
+        api_key: str = "dummy-key",
         max_tokens: int = 512,
     ) -> None:
-        import boto3
-        from botocore.config import Config as BotoConfig
-
-        session_kwargs: dict = {}
-        if region:
-            session_kwargs["region_name"] = region
-        if profile:
-            session_kwargs["profile_name"] = profile
-        session = boto3.Session(**session_kwargs)
-        client_config = BotoConfig(
-            read_timeout=300,
-            connect_timeout=30,
-            retries={"max_attempts": 10, "mode": "adaptive"},
-        )
-        self._client = session.client("bedrock-runtime", config=client_config)
         self._model_id = model_id
+        self._base_url = base_url.rstrip("/")
+        self._api_key = api_key
         self._max_tokens = max_tokens
         self._fallback = HeuristicScorer()
 
@@ -211,14 +196,28 @@ class LlmScorer:
             candidate_content=pair.candidate.content[:15_000],
         )
 
-        response = self._client.converse(
-            modelId=self._model_id,
-            messages=[{"role": "user", "content": [{"text": prompt}]}],
-            inferenceConfig={"maxTokens": self._max_tokens, "temperature": 0.0},
-        )
+        headers = {
+            "Authorization": f"Bearer {self._api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self._model_id,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": self._max_tokens,
+            "temperature": 0.0,
+        }
 
-        body = response["output"]["message"]["content"][0]["text"]
-        body = body.strip()
+        with httpx.Client(timeout=300.0) as client:
+            response = client.post(
+                f"{self._base_url}/chat/completions",
+                json=payload,
+                headers=headers,
+            )
+            response.raise_for_status()
+            data = response.json()
+
+        body = data["choices"][0]["message"]["content"].strip()
+
         if body.startswith("```"):
             body = re.sub(r"^```\w*\n?", "", body)
             body = re.sub(r"\n?```$", "", body)

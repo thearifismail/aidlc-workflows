@@ -1,0 +1,3 @@
+# Local configuration for aidlc-workflows repository
+read:
+  - aidlc-rules/aws-aidlc-rules/core-workflow.md
